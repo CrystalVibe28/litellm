@@ -3069,6 +3069,14 @@ async def run_centralized_common_checks(
     ):
         return
 
+    key_user_id: Final = user_api_key_auth_obj.user_id
+    if RouteChecks.is_llm_api_route(route=route):
+        _ = LiteLLMProxyRequestSetup.add_internal_user_from_user_mapping(
+            general_settings=general_settings,
+            user_api_key_dict=user_api_key_auth_obj,
+            headers=safe_get_request_headers(request),
+        )
+
     parent_otel_span: Final = user_api_key_auth_obj.parent_otel_span
     # In the integrated auth flow ``user_api_key_auth_builder`` has already
     # resolved the end-user id and attached it here. Reuse that to avoid a
@@ -3087,7 +3095,9 @@ async def run_centralized_common_checks(
             route=route,
             key_end_user_budget_id=key_end_user_budget_id,
         )
-        if end_user_id is not None and key_end_user_budget_id is not None:
+        if end_user_id is not None and (
+            key_end_user_budget_id is not None or user_api_key_auth_obj.user_id != key_user_id
+        ):
             user_api_key_auth_obj.end_user_id = end_user_id
 
     fetch_coros: Final = []
@@ -3469,6 +3479,7 @@ async def run_centralized_common_checks(
         )
     finally:
         release_spend_counter_batch()
+    user_api_key_auth_obj.user_id = key_user_id  # rebind-ok: pre-call must snapshot the key identity
 
 
 _run_centralized_common_checks: Final = run_centralized_common_checks

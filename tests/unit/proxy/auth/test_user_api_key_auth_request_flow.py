@@ -3770,6 +3770,79 @@ async def test_centralized_common_checks_enforce_personal_budget_on_proxy_admin_
     assert [a.user_email for a in user_alerts] == ["admin@example.com"]
 
 
+async def _run_checks_with_openwebui_user_headers(db_users: Sequence[LiteLLM_UserTable], token: UserAPIKeyAuth) -> None:
+    from starlette.datastructures import URL
+
+    import litellm.proxy.proxy_server as _proxy_server_mod
+    from litellm.proxy.utils import ProxyLogging
+
+    request: Final = Request(
+        scope={
+            "type": "http",
+            "headers": [(b"x-openwebui-user-id", b"openwebui-user-a"), (b"x-openwebui-user-name", b"Alice")],
+        }
+    )
+    request._url = URL(url="/chat/completions")
+    key_cache: Final = UserApiKeyCache()
+    for db_user in db_users:
+        key_cache.set_cache(key=AuthObject.user(db_user.user_id), value=db_user)
+    attrs: Final = {
+        **_proxy_attrs_for_centralized_checks(),
+        "general_settings": {
+            "user_header_mappings": [
+                {"header_name": "X-OpenWebUI-User-Id", "litellm_user_role": "internal_user"},
+                {"header_name": "X-OpenWebUI-User-Name", "litellm_user_role": "customer"},
+            ]
+        },
+        "prisma_client": prisma_with_empty_config(),
+        "user_api_key_cache": key_cache,
+        "spend_counter_cache": DualCache(),
+        "proxy_logging_obj": ProxyLogging(user_api_key_cache=key_cache),
+    }
+    originals: Final = {a: getattr(_proxy_server_mod, a, None) for a in attrs}
+    try:
+        for k, v in attrs.items():
+            setattr(_proxy_server_mod, k, v)
+        await run_centralized_common_checks(
+            user_api_key_auth_obj=token,
+            request=request,
+            request_data={"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]},
+            route="/chat/completions",
+        )
+    finally:
+        for k, v in originals.items():
+            setattr(_proxy_server_mod, k, v)
+
+
+@pytest.mark.asyncio
+async def test_centralized_common_checks_enforce_header_mapped_internal_user_budget_on_shared_key():
+    """A shared key that names its caller in the internal user header is held to that user's budget,
+    and the rejection keeps the mapped user and the customer header as the request identity."""
+    token: Final = UserAPIKeyAuth(api_key="sk-test", user_id="shared-key-owner", user_role=LitellmUserRoles.PROXY_ADMIN)
+    mapped_user: Final = LiteLLM_UserTable(
+        user_id="openwebui-user-a", user_role="internal_user", spend=25.0, max_budget=10.0
+    )
+    with pytest.raises(litellm.BudgetExceededError) as exc_info:
+        await _run_checks_with_openwebui_user_headers([mapped_user], token)
+    assert (exc_info.value.max_budget, exc_info.value.current_cost) == (10.0, 25.0)
+    assert (token.user_id, token.end_user_id) == ("openwebui-user-a", "Alice")
+
+
+@pytest.mark.asyncio
+async def test_centralized_common_checks_restore_key_identity_after_header_mapped_budget_passes():
+    """Only the mapped user's budget gates the call, and the key identity comes back afterwards so
+    pre-call can still tell the authenticated key apart from the header-mapped user."""
+    token: Final = UserAPIKeyAuth(api_key="sk-test", user_id="shared-key-owner", user_role=LitellmUserRoles.PROXY_ADMIN)
+    key_owner: Final = LiteLLM_UserTable(
+        user_id="shared-key-owner", user_role="internal_user", spend=25.0, max_budget=10.0
+    )
+    mapped_user: Final = LiteLLM_UserTable(
+        user_id="openwebui-user-a", user_role="internal_user", spend=1.0, max_budget=10.0
+    )
+    await _run_checks_with_openwebui_user_headers([key_owner, mapped_user], token)
+    assert token.user_id == "shared-key-owner"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("duration", ["1h", "30d"])
 async def test_centralized_common_checks_enforce_window_budget_on_proxy_admin_token(duration: str) -> None:
