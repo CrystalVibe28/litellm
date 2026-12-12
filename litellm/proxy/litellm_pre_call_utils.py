@@ -45,6 +45,7 @@ from litellm.constants import (
     LITELLM_PROXY_MASTER_KEY_ALIAS,
     LITELLM_TRACE_CONTROL_METADATA_FIELDS,
     MANAGED_BACKGROUND_RESPONSE_METADATA_KEY,
+    MODEL_GROUP_CANDIDATE_HEADERS_KEY,
     OTEL_SERVICE_NAME_METADATA_KEYS,
     PRE_CALL_EXECUTED_GUARDRAILS_KEY,
     PROXY_STAMPED_AGENT_METADATA_KEYS,
@@ -203,7 +204,9 @@ _STR_TUPLE_ADAPTER: Final = TypeAdapter(tuple[str, ...])
 _CREDENTIAL_HEADER_NAMES: Final = SpecialHeaders.litellm_credential_header_names() | frozenset(
     {"cookie", "proxy-authorization", "x-amz-security-token"}
 )
-_TRANSPORT_ONLY_CREDENTIAL_KEYS: Final = frozenset({"provider_specific_header", "headers", "api_key"})
+_TRANSPORT_ONLY_CREDENTIAL_KEYS: Final = frozenset(
+    {"provider_specific_header", "headers", "api_key", MODEL_GROUP_CANDIDATE_HEADERS_KEY}
+)
 _REQUEST_FIELDS: Final = TypeAdapter(Mapping[str, object])
 
 
@@ -590,6 +593,7 @@ def _exact_cache_partition_digest(tenant: tuple[str | None, ...]) -> str:
 
 
 _UNTRUSTED_ROOT_CONTROL_FIELDS: Final = (
+    MODEL_GROUP_CANDIDATE_HEADERS_KEY,
     "weights",
     "_router_weights",
     "_encrypted_content_affinity_pinned",
@@ -2571,22 +2575,24 @@ class LiteLLMProxyRequestSetup:
         from litellm.proxy.proxy_server import llm_router
 
         data_model: Final = data.get("model")
-
-        if (
-            data_model is not None
-            and litellm.model_group_settings is not None
-            and litellm.model_group_settings.forward_client_headers_to_llm_api is not None
-            and check_model_access_helper(
-                model=data_model,
-                llm_router=llm_router,
-                models=litellm.model_group_settings.forward_client_headers_to_llm_api,
-                team_model_aliases=user_api_key_dict.team_model_aliases,
-                team_id=user_api_key_dict.team_id,
-            )  # handles aliases, wildcards, etc.
-        ):
-            _headers: Final = LiteLLMProxyRequestSetup.add_headers_to_llm_call(headers, user_api_key_dict)
-            if _headers != {}:
-                data["headers"] = _headers
+        scope: Final = (
+            litellm.model_group_settings.forward_client_headers_to_llm_api
+            if litellm.model_group_settings is not None
+            else None
+        )
+        if data_model is None or scope is None:
+            return data
+        _headers: Final = LiteLLMProxyRequestSetup.add_headers_to_llm_call(headers, user_api_key_dict)
+        if _headers == {}:
+            return data
+        admitted: Final = check_model_access_helper(
+            model=data_model,
+            llm_router=llm_router,
+            models=scope,
+            team_model_aliases=user_api_key_dict.team_model_aliases,
+            team_id=user_api_key_dict.team_id,
+        )  # handles aliases, wildcards, etc.
+        data["headers" if admitted else MODEL_GROUP_CANDIDATE_HEADERS_KEY] = _headers
         return data
 
     @staticmethod

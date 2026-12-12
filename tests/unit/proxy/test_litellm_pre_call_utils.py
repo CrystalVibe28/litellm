@@ -4023,12 +4023,6 @@ def test_management_endpoint_metadata_drops_callback_credentials():
             MagicMock(forward_client_headers_to_llm_api=["gpt-4"]),
             True,
         ),
-        # Test case 2: Model is not in forward_client_headers_to_llm_api list
-        (
-            {"model": "claude-3", "messages": [{"role": "user", "content": "Hello"}]},
-            MagicMock(forward_client_headers_to_llm_api=["gpt-4"]),
-            False,
-        ),
         # Test case 3: Model group settings is None
         (
             {"model": "gpt-4", "messages": [{"role": "user", "content": "Hello"}]},
@@ -4126,6 +4120,26 @@ def test_add_headers_to_llm_call_by_model_group(data, model_group_settings, expe
     finally:
         # Restore original model_group_settings
         litellm.model_group_settings = original_model_group_settings
+
+
+def test_add_headers_to_llm_call_by_model_group_holds_headers_for_a_model_outside_the_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A requested model outside the scope does not forward, but the router may still forward to a fallback inside it"""
+    from litellm.constants import MODEL_GROUP_CANDIDATE_HEADERS_KEY
+    from litellm.types.router import ModelGroupSettings
+
+    monkeypatch.setattr(
+        litellm, "model_group_settings", ModelGroupSettings(forward_client_headers_to_llm_api=["gpt-4"])
+    )
+    result: Final = LiteLLMProxyRequestSetup.add_headers_to_llm_call_by_model_group(
+        data={"model": "claude-3", "messages": [{"role": "user", "content": "Hello"}]},
+        headers={"Authorization": "Bearer token123", "X-Custom-Header": "custom-value"},
+        user_api_key_dict=UserAPIKeyAuth(api_key="test-key"),
+    )
+
+    assert "headers" not in result
+    assert result[MODEL_GROUP_CANDIDATE_HEADERS_KEY] == {"X-Custom-Header": "custom-value"}
 
 
 def test_add_headers_to_llm_call_by_model_group_empty_headers_returned():

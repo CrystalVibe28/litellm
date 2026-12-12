@@ -24,6 +24,7 @@ from litellm.constants import (
     BAGGAGE_MAPPED_TAGS_METADATA_KEY,
     INTERNAL_CALL_ORIGIN_METADATA_KEY,
     KUBERNETES_POD_ROUTING_KEY,
+    MODEL_GROUP_CANDIDATE_HEADERS_KEY,
     ROUTING_REQUEST_TAGS_METADATA_KEY,
 )
 from litellm.litellm_core_utils.batch_utils import get_router_metadata_variable_name
@@ -718,6 +719,21 @@ def _without_forwarded_headers(
     return {**rest, "headers": kept} if kept else rest
 
 
+def _with_admitted_candidate_headers(
+    request: Mapping[str, object], target_params: Mapping[str, object], header_forwarding_admits: Callable[[], bool]
+) -> Mapping[str, object]:
+    candidates: Final = as_str_mapping(request.get(MODEL_GROUP_CANDIDATE_HEADERS_KEY))
+    if candidates is None:
+        return request
+    rest: Final = without(request, MODEL_GROUP_CANDIDATE_HEADERS_KEY)
+    if "headers" in target_params or not header_forwarding_admits():
+        return rest
+    candidate_names: Final = frozenset(name.lower() for name in candidates)
+    caller_headers: Final = as_str_mapping(rest.get("headers")) or {}
+    kept: Final = {name: value for name, value in caller_headers.items() if name.lower() not in candidate_names}
+    return {**rest, "headers": {**kept, **candidates}}
+
+
 def attempt_inherited_request(
     request: Mapping[str, object],
     *,
@@ -739,11 +755,13 @@ def attempt_inherited_request(
     inherited: Final = without(request, "api_key") if drops_key else request
     stamp: Final = forwarded_client_headers(request)
     if stamp is None or "headers" in target_params:
-        return inherited
+        return _with_admitted_candidate_headers(inherited, target_params, header_forwarding_admits)
     forwarded: Final = frozenset(stamp.digests)
     out_of_scope: Final = rechecks_header_scope and stamp.model_group_scoped and not header_forwarding_admits()
     removed: Final = forwarded if out_of_scope else (forwarded & {"x-api-key"} if drops_key else frozenset[str]())
-    return _without_forwarded_headers(inherited, stamp, removed)
+    return _with_admitted_candidate_headers(
+        _without_forwarded_headers(inherited, stamp, removed), target_params, header_forwarding_admits
+    )
 
 
 def forwarded_caller_authorization(kwargs: Mapping[str, object], deployment_params: Mapping[str, object]) -> str | None:
