@@ -10819,6 +10819,7 @@ class ProviderConfigManager:
             LlmProviders.ZAI: (lambda: litellm.ZAIChatConfig(), False),
             LlmProviders.BIGMODEL: (ProviderConfigManager._get_bigmodel_chat_config, False),
             LlmProviders.OPENCODE_GO: (ProviderConfigManager.get_opencode_go_config, True),
+            LlmProviders.COMMAND_CODE: (ProviderConfigManager.get_command_code_config, True),
             LlmProviders.LAMBDA_AI: (lambda: litellm.LambdaAIChatConfig(), False),
             LlmProviders.INCEPTION: (lambda: litellm.InceptionChatConfig(), False),
             LlmProviders.LLAMA: (lambda: litellm.LlamaAPIConfig(), False),
@@ -11022,6 +11023,12 @@ class ProviderConfigManager:
         from litellm.llms.opencode.chat.transformation import go_chat_config
 
         return go_chat_config(model)
+
+    @staticmethod
+    def get_command_code_config(model: str) -> BaseConfig:
+        from litellm.llms.command_code.chat.transformation import command_code_chat_config
+
+        return command_code_chat_config(model)
 
     @staticmethod
     def get_bedrock_mantle_config(model: str) -> BaseConfig:
@@ -11364,6 +11371,13 @@ class ProviderConfigManager:
             from litellm.llms.opencode.messages.transformation import OpenCodeGoMessagesConfig
 
             return OpenCodeGoMessagesConfig() if go_endpoint(model) == "/v1/messages" else None
+        if provider == LlmProviders.COMMAND_CODE:
+            from litellm.llms.command_code.common_utils import COMMAND_CODE_MESSAGES_ENDPOINT, command_code_endpoint
+            from litellm.llms.command_code.messages.transformation import CommandCodeMessagesConfig
+
+            return (
+                CommandCodeMessagesConfig() if command_code_endpoint(model) == COMMAND_CODE_MESSAGES_ENDPOINT else None
+            )
         model_lower: Final = model.lower()
         if litellm.LlmProviders.ANTHROPIC == provider:
             return litellm.AnthropicMessagesConfig()

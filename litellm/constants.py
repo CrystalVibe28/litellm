@@ -1019,6 +1019,7 @@ LITELLM_CHAT_PROVIDERS: Final = [
     "oci",
     "morph",
     "opencode_go",
+    "command_code",
     "lambda_ai",
     "inception",
     "vercel_ai_gateway",
@@ -1258,6 +1259,7 @@ openai_compatible_endpoints: Final[list[str]] = [
     "https://gigachat.devices.sberbank.ru/api/v1",
     "https://api.openinfer.ai/v1",
     "https://vanchin.streamlake.ai/api/gateway/v1/endpoints",
+    "https://api.commandcode.ai/provider/v1",
 ]
 
 
@@ -1319,6 +1321,7 @@ openai_compatible_providers: Final[list[str]] = [
     "helicone",
     "morph",
     "opencode_go",
+    "command_code",
     "lambda_ai",
     "inception",
     "hyperbolic",

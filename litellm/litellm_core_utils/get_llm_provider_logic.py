@@ -473,6 +473,9 @@ def _get_llm_provider(
                     elif endpoint == "https://gigachat.devices.sberbank.ru/api/v1":
                         custom_llm_provider = "gigachat"
                         dynamic_api_key = get_secret_str("GIGACHAT_API_KEY")
+                    elif endpoint == "https://api.commandcode.ai/provider/v1":
+                        custom_llm_provider = "command_code"  # rebind-ok: resolved from the api_base
+                        dynamic_api_key = get_secret_str("COMMAND_CODE_API_KEY")
                     elif (json_provider := JSONProviderRegistry.get_by_base_url(endpoint)) is not None:
                         custom_llm_provider = json_provider.slug
                         dynamic_api_key = api_key if api_key is not None else json_provider.api_key_from(get_secret_str)
@@ -991,6 +994,10 @@ def _get_openai_compatible_provider_info(
         from litellm.llms.opencode.common_utils import go_api_base, go_api_key
 
         return model, custom_llm_provider, go_api_key(api_key), go_api_base(api_base, model)
+    elif custom_llm_provider == "command_code":
+        from litellm.llms.command_code.common_utils import command_code_api_base, command_code_api_key
+
+        return model, custom_llm_provider, command_code_api_key(api_key), command_code_api_base(api_base)
     elif custom_llm_provider == "lambda_ai":
         (
             api_base,
