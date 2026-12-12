@@ -39,6 +39,8 @@ class VercelAIGatewayConfig(OpenAIGPTConfig):
         base_params: Final = super().get_supported_openai_params(model)
         if "extra_body" not in base_params:
             base_params.append("extra_body")
+        if "reasoning_effort" not in base_params:
+            base_params.append("reasoning_effort")
         return base_params
 
     def _get_openai_compatible_provider_info(
