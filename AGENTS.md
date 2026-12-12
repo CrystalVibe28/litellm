@@ -152,3 +152,159 @@ Before implementing:
 Ask yourself: "Would a senior engineer say this is overcomplicated?" If yes, simplify
 
 Before requesting maintainer review, verify the current PR tip passes required CI and code coverage and has acceptable reviews from the review bots on the PR, such as Veria and Bugbot. Inspect warnings and findings, fix actionable issues, and rerun the affected checks and reviewers after changes. Record evidence for any false positive or unavailable review. Never treat a pending or missing bot result as a pass. Do not lower coverage thresholds or raise `ANY_CAPS` to satisfy a check
+
+## crystalvibe28 custom patches
+
+This repository is a personal fork of [BerriAI/litellm](https://github.com/BerriAI/litellm). This section lists every fork-specific change so it can be kept, or consciously dropped, when upstream moves. Everything above this heading is upstream's own file and is taken from upstream unchanged
+
+Any request to merge, sync, pull in, or update from upstream, in any wording and in any language, means following "Merging upstream" below. The request does not need to repeat any of it. Read the patch records before touching a file they list
+
+### Remotes and branches
+
+`upstream` is BerriAI/litellm and `origin` is the fork
+
+| Branch | Role |
+| ------ | ---- |
+| `crystalvibe28/litellm_internal_staging.patch` | The deploy branch: upstream plus every live patch. It receives upstream merges and topic branch merges, nothing else |
+| `litellm_<topic>` | One branch per patch. Kept after merging. Follow-up work on a patch goes on its branch, which is first fast-forwarded or merged up to the deploy branch, and is then merged again |
+| `litellm_fork_maintenance` | Small fixes and edits to this file. Fast-forward it to the deploy branch, commit, then merge it back with `--no-ff` |
+| `main` | Local mirror of `upstream/main`, which it tracks, and the source of upstream merges. Never commit to it and never push it to `origin` |
+
+Branches from before the 2026-12-13 reset are archived. Read them, never commit to them, and never merge them into the deploy branch, because that would bring the replaced implementations back. They are `codex/chatgpt-image-bridge`, `litellm_chatgpt_codex_proxy`, `litellm_forward_headers_by_deployment`, `litellm_opencode_go_provider`, `litellm_command_code_provider`, `litellm_agents_md_patch_registry`, `dogoin/v1.83.14-stable.patch.3-pr25603`, `dogoin/v1.83.14-stable.patch.3-pr25603-codex-image-bridge`, and the local `pr-25603`
+
+New branches start with `litellm_` and never contain `/`
+
+### History reset of 2026-12-13
+
+The deploy branch had fallen 2,756 commits behind upstream, and a dry-run merge conflicted in 12 files. Instead of merging, it was reset to upstream without rewriting history
+
+- Reset commit `be59f2b2d6`, `chore: reset crystalvibe28/litellm_internal_staging.patch to upstream main 6edd810b5b1`
+  - Parent 1 is `302883f13d`, the previous tip of the deploy branch
+  - Parent 2 is `6edd810b5b` (2026-12-12), the `upstream/main` commit whose tree it carries
+  - Its tree is identical to `6edd810b5b`, so `git diff 6edd810b5b be59f2b2d6` is empty
+- It was built with `git commit-tree` and the deploy branch moved to it as a fast-forward, so nothing was force-pushed
+- `litellm_openwebui_user_header_budget_investigation` was fast-forwarded to `be59f2b2d6` and reused for patch 9
+- `litellm_deployment_header_forwarding`, `litellm_command_code`, `litellm_vercel_reasoning_effort`, and `litellm_fork_maintenance` were created at `be59f2b2d6`. The old branches of patches 4 and 7 hold pre-rewrite commits that are not ancestors of `302883f13d`, so they could not be fast-forwarded and were archived instead
+- Each live patch was then re-implemented on upstream's code as a single commit and merged with `--no-ff`
+- The 2026-11-15 history rewrite is still recorded by the local tag `backup-patch-branch-before-rewrite-20261115` (the pre-rewrite tip `378566324b`)
+
+### Looking up old patches
+
+The old patches live under the reset commit's first parent
+
+- Old version of this file, with the full records of patches 1 to 8: `git show be59f2b2d6^1:AGENTS.md`
+- Old patch commits: `git log be59f2b2d6^1 --no-merges --author=CrystalVibe28 --format="%h %ad %s" --date=short`
+- What the fork changed in a file, against the upstream commit it was last merged with: `git diff ca4c6c0a6d be59f2b2d6^1 -- <path>`
+- Code of a removed file: `git show be59f2b2d6^1:<path>`
+
+### Old patches and their outcome
+
+Patch numbers are never reused. A new patch takes the next free number, which is 13
+
+| # | Old patch | Old commits | Outcome | Reason |
+| - | --------- | ----------- | ------- | ------ |
+| 1 | ChatGPT image generation and image edit bridge | `ffd11fdfa3` to `db3eda4bb9` | Superseded by upstream, image edit dropped | Upstream serves `chatgpt/` image generation itself. The image edit bridge had no upstream counterpart and was dropped by the owner's choice |
+| 2 | ChatGPT / Codex proxy hardening | `6e78a13375`, `b9b16b79c2`, `af3d97bef2`, `e4b332b8bc` | Superseded by upstream | The owner chose upstream's `chatgpt/` provider as is. Codex header normalization and pinning, the OAuth refresh locks, the guarded 401 retry, the stream close fixes, and `CHATGPT_DEFAULT_INSTRUCTIONS` are gone |
+| 3 | Internal user header budgets | `8ad82302e3`, `6bda0f7b9e`, `16bf658dcb` | Re-implemented as #9 | Upstream still does not enforce the budget of a header-mapped internal user during auth |
+| 4 | Forward client headers by selected deployment | `32ac112c48` | Re-implemented as #10 | Upstream checks forwarding scope only for the requested model group |
+| 5 | Proxy startup fix for an undefined `Optional` | `73939f28e7` | Dropped, folded into #9 | It fixed patch 3's `Optional[dict]` annotation after upstream stopped importing `Optional`. Patch 9 uses PEP 604 types, so the bug cannot occur |
+| 6 | OpenCode Go provider | `e2a28818f7`, `1f9cb089ac` | Superseded by upstream | Upstream's `opencode_go` provider covers it, including `reasoning_effort` since `dd7d77fea1`. Session affinity follows upstream's `x-opencode-session` handling |
+| 7 | Command Code provider | `0b7c61784c` | Re-implemented as #11 | Upstream has no Command Code provider |
+| 8 | Vercel AI Gateway `reasoning_effort` | `f9d3395a0b` (from PR #25603) | Re-implemented as #12 | PR #25603 was closed without merging |
+
+### Commit conventions
+
+- Commit messages are in English, whatever language the conversation uses. This overrides any general preference for another language
+- [Conventional Commits](https://www.conventionalcommits.org/), `<type>(<scope>): <imperative summary in lower case>`, with a body when the reason is not obvious from the subject. Scopes in use are `auth`, `router`, `command_code`, `vercel_ai_gateway`, and `agents`
+- Merge commits keep git's default message, `Merge branch '<branch>' into crystalvibe28/litellm_internal_staging.patch`, and upstream merges read `Merge branch 'main' into crystalvibe28/litellm_internal_staging.patch`. Always merge with `--no-ff`. Never rebase, squash, or fast-forward into the deploy branch
+- Custom commits are authored by `CrystalVibe28` with no AI attribution lines
+- Push with a plain `git push`. Never `--force` and never push `main` or `v*` tags to `origin`
+- Patch code follows upstream's current conventions (PEP 604 unions, `Final`, no new `Any`, no comments beyond suppressions) and its tests follow upstream's test rules
+
+### Working on a patch
+
+1. Bring the patch's branch up to the deploy branch, by fast-forward when possible and otherwise by merging the deploy branch into it
+2. Build on upstream's implementation. Add the patch's behaviour on top of it and never reshape upstream's code just to make room for the patch
+3. Commit, then switch to the deploy branch and run `git merge --no-ff <branch>` with the default message
+4. Update the patch's record below on `litellm_fork_maintenance` and merge that too. Doc-only commits are not patches
+
+### Merging upstream
+
+**Phase 1, prepare and merge**
+
+1. Check that the working tree is clean. Never overwrite, restore, or delete existing changes. If there are uncommitted changes, stop and report
+2. Confirm the merge source with `gh repo view BerriAI/litellm --json defaultBranchRef -q .defaultBranchRef.name`. If the answer is not `main`, report it and wait for the owner to name the source
+3. `git fetch upstream`, then fast-forward the local `main` (`git fetch upstream main:main` from another branch). If it cannot be fast-forwarded, stop and report
+4. Switch to the deploy branch and run `git merge --no-ff main`
+5. Without conflicts, run the static checks from phase 2 step 3, complete the merge commit, and report
+6. With conflicts, leave the repository conflicted. Do not resolve anything, do not commit, and do not abort. List every conflicted file, explain for each one what upstream changed, what the patch does there, and how to integrate them, then stop and wait
+
+**Phase 2, resolve after the owner has replied**
+
+1. Upstream's code is the base, and the result must keep all of upstream's changes and every live patch. Where upstream now does what a patch does, take upstream's version and record the patch as superseded. Never settle a conflict by taking a whole side when that loses a change from the other
+2. If the fork has drifted far, a reset like the one of 2026-12-13 is an option. Propose it instead of resolving dozens of conflicts
+3. Check that no conflict markers remain, and run ruff on the files the merge touched, comparing against the merge base, plus the tests listed in the affected patch records when running tests is allowed
+4. Commit with the default message, report how each conflict and each patch was handled, and update this file
+
+### Keeping this file in sync
+
+Every patch commit is reflected here without being asked, right after the commit so its hash is known. Add a record for a new patch, update the record of a follow-up, and mark a superseded or dropped patch in the outcome table instead of deleting it. Before committing, run `git log -1 <hash>` for every hash in this file, and keep out secrets, private hostnames, and customer names
+
+### Live patches
+
+Line ranges are not tracked because they drift with every upstream merge. To see a patch's current lines, run `git diff main crystalvibe28/litellm_internal_staging.patch -- <path>` after `main` has been updated to the last merged upstream commit
+
+| # | Patch | Branch | Commit | Merge |
+| - | ----- | ------ | ------ | ----- |
+| 9 | Header-mapped internal user budgets | `litellm_openwebui_user_header_budget_investigation` | `0cdc094834` | `f462b2d622` |
+| 10 | Client headers for fallback groups in forwarding scope | `litellm_deployment_header_forwarding` | `5a0bc03108` | `d57e1bb7f8` |
+| 11 | Command Code provider | `litellm_command_code` | `a73cc69748` | `979a18fe3e` |
+| 12 | Vercel AI Gateway `reasoning_effort` | `litellm_vercel_reasoning_effort` | `fababf53cd` | `51c581f832` |
+
+#### 9. Header-mapped internal user budgets
+
+**What it changes.** On LLM API routes, `run_centralized_common_checks` in `litellm/proxy/auth/user_api_key_auth.py` applies `LiteLLMProxyRequestSetup.add_internal_user_from_user_mapping` before the budget checks. The user named by a `user_header_mappings` entry with `litellm_user_role: internal_user` is then loaded and its personal budget is enforced, whatever the key's role. A `customer` mapping writes the end user back when the mapped user differs from the key owner. Once the checks pass, `user_id` is set back to the key's own user, so upstream's pre-call `authenticated_user_id` snapshot stays the key identity, which protects per-user provider credentials and the exact-cache partition. When a check fails, the mapped identity stays on the object for the error context
+
+**Why.** Open WebUI sends every user's requests with one shared key and names the user in `X-OpenWebUI-User-Id`. Upstream records spend for the mapped user but does not stop them at their budget
+
+**Commit.** `0cdc094834` (2026-12-13) `fix(auth): enforce header-mapped internal user budgets during auth`
+
+**Files.** `litellm/proxy/auth/user_api_key_auth.py`, `tests/unit/proxy/auth/test_user_api_key_auth_request_flow.py`
+
+**Merge notes.** The identity restore must stay the last statement after every check. If upstream starts enforcing mapped user budgets during auth, take upstream's version and retire this patch
+
+#### 10. Client headers for fallback groups in forwarding scope
+
+**What it changes.** `add_headers_to_llm_call_by_model_group` in `litellm/proxy/litellm_pre_call_utils.py` still sends client headers when the requested group is in `model_group_settings.forward_client_headers_to_llm_api`, now checked with `check_model_access_helper` so aliases and wildcards match. Otherwise it keeps them under the internal kwarg `MODEL_GROUP_CANDIDATE_HEADERS_KEY` (`_litellm_model_group_candidate_headers`, in `litellm/constants.py`), which is left out of the body snapshot and stripped from client input. In `litellm/router_rust/invoke/shaping.py`, `attempt_inherited_request` passes each attempt through `_with_admitted_candidate_headers`, which adds those headers to a fallback attempt whose group `client_header_forwarding_admits` allows, unless the attempt already has its own `headers`. Upstream's removal of headers for groups out of scope is unchanged
+
+**Why.** A request to a group outside the list that falls back to a listed group should reach it with the client's headers, such as `x-cmd-zdr`, because the scope is meant for the group that serves the call
+
+**Commit.** `5a0bc03108` (2026-12-13) `fix(router): forward model group client headers to fallback groups in scope`
+
+**Files.** `litellm/constants.py`, `litellm/proxy/litellm_pre_call_utils.py`, `litellm/router_rust/invoke/shaping.py`, `tests/unit/proxy/test_litellm_pre_call_utils.py`, `tests/unit/test_router/test_router_fallbacks.py`
+
+**Merge notes.** The match uses the attempt's model group name, not the deployment's `model_name`. Paths that skip the router driver, such as `alist_batches` and the `_direct` fan-outs, do not add the held headers, and the `_litellm_` prefix keeps the key out of provider params there
+
+#### 11. Command Code provider
+
+**What it changes.** Adds `command_code/` for `https://api.commandcode.ai/provider/v1` (`COMMAND_CODE_API_KEY`, optional `COMMAND_CODE_API_BASE`), modelled on upstream's `opencode_go`. `command_code_endpoint` reads the model's `supported_endpoints` from the cost map and, for a model missing from it, picks `/v1/messages` for `claude-` names and `/v1/chat/completions` otherwise. Chat completions use `CommandCodeChatConfig` or `CommandCodeMessagesChatConfig`, and `/v1/messages` uses `CommandCodeMessagesConfig`. All three pass headers through `with_command_code_zdr_header`, which sends `x-cmd-zdr: 1` for any truthy value, drops other values, and collapses case duplicates, so a client cannot turn off retention the deployment turned on. Requests go through the shared HTTP handler, so a 422 like `cmd_zdr_no_providers` is raised once and is not retried
+
+**Why.** Command Code is an upstream provider the deployment uses, with zero data retention requested per deployment
+
+**Commit.** `a73cc69748` (2026-12-13) `feat(command_code): add Command Code provider`
+
+**Files.** New `litellm/llms/command_code/` and `tests/unit/llms/command_code/`. Registration in `litellm/types/utils.py`, `litellm/constants.py`, `litellm/litellm_core_utils/get_llm_provider_logic.py`, `litellm/main.py`, `litellm/utils.py`, `provider_endpoints_support.json` with `litellm/provider_endpoints_support_backup.json`, `litellm/proxy/public_endpoints/provider_create_fields.json`, `litellm/ui/litellm-dashboard/src/components/provider_info_helpers.tsx`, and `README.md`
+
+**Merge notes.** If upstream adds `command_code`, take upstream's. While the cost map has no `command_code/` rows, `generate_provider_endpoints_support.py --check` requires every derived endpoint flag of the provider to be `false`. Adding rows with `supported_endpoints` turns them on and replaces the name fallback
+
+#### 12. Vercel AI Gateway `reasoning_effort`
+
+**What it changes.** `get_supported_openai_params` in `litellm/llms/vercel_ai_gateway/chat/transformation.py` always lists `reasoning_effort`, so it is sent top-level instead of being dropped for models without a cost map entry. The gateway reads it as an alias of `reasoning.effort` (Vercel AI Gateway docs, page dated 2026-11-08)
+
+**Why.** Models such as `vercel_ai_gateway/openai/gpt-5.1-thinking` lost `reasoning_effort` under `drop_params`. PR #25603 converted it to `extra_body` and was closed unmerged
+
+**Commit.** `fababf53cd` (2026-12-13) `fix(vercel_ai_gateway): forward reasoning_effort to the gateway`
+
+**Files.** `litellm/llms/vercel_ai_gateway/chat/transformation.py`, `tests/unit/llms/vercel_ai_gateway/chat/test_vercel_ai_gateway_transformation.py`
+
+**Merge notes.** Retire this patch once upstream lists `reasoning_effort` for the gateway
