@@ -66,6 +66,20 @@ def test_vercel_ai_gateway_get_supported_openai_params():
     assert "stream" in supported_params
 
 
+@pytest.mark.parametrize("effort", ["minimal", "high"])
+def test_vercel_ai_gateway_forwards_reasoning_effort(effort):
+    """The gateway reads top-level reasoning_effort as an alias of reasoning.effort, so it must survive mapping"""
+    result = VercelAIGatewayConfig().map_openai_params(
+        non_default_params={"reasoning_effort": effort},
+        optional_params={},
+        model="vercel_ai_gateway/openai/gpt-5.1-thinking",
+        drop_params=False,
+    )
+
+    assert result["reasoning_effort"] == effort
+    assert "reasoning" not in result["extra_body"]
+
+
 def test_vercel_ai_gateway_get_openai_compatible_provider_info():
     """Test provider info retrieval with environment variables"""
     config = VercelAIGatewayConfig()
