@@ -1,12 +1,8 @@
 import json
 import os
-import tempfile
-import threading
 import time
-from collections.abc import Generator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from functools import lru_cache
-from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import httpx
@@ -16,7 +12,7 @@ from litellm._logging import verbose_logger
 from litellm.constants import HTTP_HANDLER_CONNECT_TIMEOUT_SECONDS
 from litellm.litellm_core_utils.asyncify import can_block_current_thread
 from litellm.litellm_core_utils.request_timeout_resolver import get_configured_request_timeout
-from litellm.llms.custom_httpx.http_handler import HTTPHandler, get_httpx_client
+from litellm.llms.custom_httpx.http_handler import get_httpx_client
 
 from .common_utils import (
     CHATGPT_API_BASE,
@@ -44,7 +40,6 @@ DEVICE_CODE_COOLDOWN_SECONDS: Final = 5 * 60
 DEVICE_CODE_POLL_SLEEP_SECONDS: Final = 5
 
 _JSON_OBJECT_ADAPTER: Final = TypeAdapter(JsonObject)
-_AUTH_LOCK: Final = threading.RLock()
 
 
 def _optional_str(value: JsonValue | None) -> str | None:
@@ -87,8 +82,7 @@ def _token_refresh_timeout() -> httpx.Timeout:
 
 
 class Authenticator:
-    def __init__(self, auth_file: str | None = None, http_client: HTTPHandler | None = None) -> None:
-        self._http_client = http_client
+    def __init__(self, auth_file: str | None = None) -> None:
         default_auth_file: Final = os.path.join(
             os.getenv("CHATGPT_TOKEN_DIR", os.path.expanduser("~/.config/litellm/chatgpt")),
             os.getenv("CHATGPT_AUTH_FILE", "auth.json"),
@@ -101,30 +95,6 @@ class Authenticator:
 
     def get_access_token(self) -> str:
         auth_data: Final = self._read_auth_file()
-        access_token: Final = _optional_str(auth_data.get("access_token")) if auth_data else None
-        if auth_data and access_token and not self._is_token_expired(auth_data, access_token):
-            return access_token
-        if not auth_data or not _optional_str(auth_data.get("refresh_token")):
-            self._raise_if_login_cannot_block()
-        with self._refresh_lock():
-            return self._get_access_token_locked()
-
-    def _raise_if_login_cannot_block(self) -> None:
-        if can_block_current_thread():
-            return
-        raise GetAccessTokenError(
-            message=(
-                "ChatGPT device-code login needs a human and cannot run inside a running event loop "
-                "or a worker thread (for example the LiteLLM proxy). Log in once outside the proxy with "
-                '`python -c "from litellm.llms.chatgpt.authenticator import Authenticator; '
-                'Authenticator().get_access_token()"` and mount the resulting auth.json into the proxy, '
-                "or set CHATGPT_TOKEN_DIR to a directory that already holds it."
-            ),
-            status_code=401,
-        )
-
-    def _get_access_token_locked(self) -> str:
-        auth_data: Final = self._read_auth_file()
         if auth_data:
             access_token: Final = _optional_str(auth_data.get("access_token"))
             if access_token and not self._is_token_expired(auth_data, access_token):
@@ -134,10 +104,21 @@ class Authenticator:
                 try:
                     refreshed: Final = self._refresh_tokens(refresh_token)
                     return refreshed["access_token"]
-                except RefreshAccessTokenError:
-                    verbose_logger.warning("ChatGPT refresh token failed, re-login required")
+                except RefreshAccessTokenError as exc:
+                    verbose_logger.warning("ChatGPT refresh token failed, re-login required: %s", exc)
 
-        self._raise_if_login_cannot_block()
+        if not can_block_current_thread():
+            raise GetAccessTokenError(
+                message=(
+                    "ChatGPT device-code login needs a human and cannot run inside a running event loop "
+                    "or a worker thread (for example the LiteLLM proxy). Log in once outside the proxy with "
+                    '`python -c "from litellm.llms.chatgpt.authenticator import Authenticator; '
+                    'Authenticator().get_access_token()"` and mount the resulting auth.json into the proxy, '
+                    "or set CHATGPT_TOKEN_DIR to a directory that already holds it."
+                ),
+                status_code=401,
+            )
+
         cooldown_remaining: Final = self._get_device_code_cooldown_remaining(auth_data)
         if cooldown_remaining > 0:
             token: Final = self._wait_for_access_token(cooldown_remaining)
@@ -146,59 +127,6 @@ class Authenticator:
 
         tokens: Final = self._login_device_code()
         return tokens["access_token"]
-
-    def issued_access_token(self, access_token: str) -> bool:
-        auth_data: Final = self._read_auth_file()
-        return bool(access_token) and auth_data is not None and auth_data.get("access_token") == access_token
-
-    def refresh_access_token(self, rejected_token: str) -> str:
-        with self._refresh_lock():
-            auth_data: Final = self._read_auth_file() or {}
-            current: Final = _optional_str(auth_data.get("access_token"))
-            if current and current != rejected_token and not self._is_token_expired(auth_data, current):
-                return current
-            refresh_token: Final = _optional_str(auth_data.get("refresh_token"))
-            if not refresh_token:
-                raise GetAccessTokenError(
-                    status_code=401, message="ChatGPT sign-in required; no refresh token available"
-                )
-            return self._refresh_tokens(refresh_token)["access_token"]
-
-    @contextmanager
-    def _refresh_lock(self) -> Generator[None, None, None]:
-        self._ensure_token_dir()
-        with _AUTH_LOCK, open(f"{self.auth_file}.lock", "a+b") as lock_file:
-            deadline: Final = time.monotonic() + 60
-            while True:
-                try:
-                    if os.name == "nt":
-                        import msvcrt
-
-                        lock_file.seek(0)
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-                    else:
-                        import fcntl
-
-                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise GetAccessTokenError(
-                            status_code=503, message="Timed out waiting for ChatGPT token refresh"
-                        )
-                    time.sleep(0.05)
-            try:
-                yield
-            finally:
-                if os.name == "nt":
-                    import msvcrt
-
-                    lock_file.seek(0)
-                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
     def get_account_id(self, access_token: str | None = None) -> str | None:
         return self._account_id(access_token, persist_derived=True)
@@ -219,10 +147,7 @@ class Authenticator:
         saved_access_token: Final = auth_data.get("access_token")
         derived: Final = extract_chatgpt_account_id(_optional_str(id_token or saved_access_token))
         if derived and persist_derived:
-            with self._refresh_lock():
-                latest: Final = self._read_auth_file()
-                if latest and not latest.get("account_id"):
-                    self._write_auth_file({**latest, "account_id": derived})
+            self._write_auth_file({**auth_data, "account_id": derived})
         return derived
 
     def _ensure_token_dir(self) -> None:
@@ -235,30 +160,25 @@ class Authenticator:
                 return _JSON_OBJECT_ADAPTER.validate_python(json.load(f))
         except OSError:
             return None
-        except (json.JSONDecodeError, ValidationError):
-            verbose_logger.warning("Invalid ChatGPT auth file; sign in again")
+        except (json.JSONDecodeError, ValidationError) as exc:
+            verbose_logger.warning("Invalid ChatGPT auth file: %s", exc)
             return None
 
     def _write_auth_file(self, data: JsonObject) -> None:
         try:
             self._ensure_token_dir()
-            descriptor, temporary_path = tempfile.mkstemp(dir=self.token_dir)
-            try:
-                with os.fdopen(descriptor, "w", encoding="utf-8") as f:
-                    json.dump(data, f)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(temporary_path, self.auth_file)
-            finally:
-                Path(temporary_path).unlink(missing_ok=True)
+            with open(self.auth_file, "w") as f:
+                json.dump(data, f)
         except OSError as exc:
-            raise GetAccessTokenError(status_code=500, message="Unable to persist ChatGPT authentication") from exc
+            verbose_logger.error("Failed to write ChatGPT auth file: %s", exc)
 
     def _is_token_expired(self, auth_data: JsonObject, access_token: str) -> bool:
         stored_expires_at: Final = auth_data.get("expires_at")
         if isinstance(stored_expires_at, (int, float)):
             return time.time() >= float(stored_expires_at) - TOKEN_EXPIRY_SKEW_SECONDS
         derived_expires_at: Final = self._get_expires_at(access_token)
+        if derived_expires_at:
+            self._write_auth_file({**auth_data, "expires_at": derived_expires_at})
         if derived_expires_at is None:
             return True
         return time.time() >= float(derived_expires_at) - TOKEN_EXPIRY_SKEW_SECONDS
@@ -293,7 +213,7 @@ class Authenticator:
 
     def _request_device_code(self) -> dict[str, str]:
         try:
-            client: Final = self._http_client or get_httpx_client()
+            client: Final = get_httpx_client()
             resp: Final = client.post(
                 CHATGPT_DEVICE_CODE_URL,
                 json={"client_id": CHATGPT_CLIENT_ID},
@@ -305,18 +225,18 @@ class Authenticator:
                 message=f"Failed to request device code: {exc}",
                 status_code=exc.response.status_code,
             )
-        except Exception:
+        except Exception as exc:
             raise GetDeviceCodeError(
-                message="Failed to request device code",
+                message=f"Failed to request device code: {exc}",
                 status_code=400,
-            ) from None
+            )
 
         device_auth_id: Final = _optional_str(data.get("device_auth_id"))
         user_code: Final = _optional_str(data.get("user_code") or data.get("usercode"))
         interval: Final = data.get("interval")
         if not device_auth_id or not user_code:
             raise GetDeviceCodeError(
-                message="Device code response missing required fields",
+                message=f"Device code response missing fields: {data}",
                 status_code=400,
             )
         return {
@@ -326,7 +246,7 @@ class Authenticator:
         }
 
     def _poll_for_authorization_code(self, device_code: dict[str, str]) -> dict[str, str]:
-        client: Final = self._http_client or get_httpx_client()
+        client: Final = get_httpx_client()
         interval: Final = int(device_code.get("interval", "5"))
         start_time: Final = time.time()
         while time.time() - start_time < DEVICE_CODE_TIMEOUT_SECONDS:
@@ -362,11 +282,11 @@ class Authenticator:
                     message=f"Polling failed: {exc}",
                     status_code=exc.response.status_code,
                 )
-            except Exception:
+            except Exception as exc:
                 raise GetAccessTokenError(
-                    message="Device authorization polling failed",
+                    message=f"Polling failed: {exc}",
                     status_code=400,
-                ) from None
+                )
             time.sleep(max(interval, DEVICE_CODE_POLL_SLEEP_SECONDS))
 
         raise GetAccessTokenError(
@@ -376,7 +296,7 @@ class Authenticator:
 
     def _exchange_code_for_tokens(self, code_data: dict[str, str]) -> dict[str, str]:
         try:
-            client: Final = self._http_client or get_httpx_client()
+            client: Final = get_httpx_client()
             redirect_uri: Final = f"{CHATGPT_AUTH_BASE}/deviceauth/callback"
             body: Final = (
                 "grant_type=authorization_code"
@@ -397,18 +317,18 @@ class Authenticator:
                 message=f"Token exchange failed: {exc}",
                 status_code=exc.response.status_code,
             )
-        except Exception:
+        except Exception as exc:
             raise GetAccessTokenError(
-                message="Token exchange failed",
+                message=f"Token exchange failed: {exc}",
                 status_code=400,
-            ) from None
+            )
 
         access_token: Final = _optional_str(data.get("access_token"))
         refresh_token: Final = _optional_str(data.get("refresh_token"))
         id_token: Final = _optional_str(data.get("id_token"))
         if not access_token or not refresh_token or not id_token:
             raise GetAccessTokenError(
-                message="Token exchange response missing required fields",
+                message=f"Token exchange response missing fields: {data}",
                 status_code=400,
             )
         return {
@@ -419,7 +339,7 @@ class Authenticator:
 
     def _refresh_tokens(self, refresh_token: str) -> dict[str, str]:
         try:
-            client: Final = self._http_client or get_httpx_client()
+            client: Final = get_httpx_client()
             resp: Final = client.post(
                 CHATGPT_OAUTH_TOKEN_URL,
                 json={
@@ -437,17 +357,17 @@ class Authenticator:
                 message=f"Refresh token failed: {exc}",
                 status_code=exc.response.status_code,
             )
-        except Exception:
+        except Exception as exc:
             raise RefreshAccessTokenError(
-                message="Refresh token failed",
+                message=f"Refresh token failed: {exc}",
                 status_code=400,
-            ) from None
+            )
 
         access_token: Final = _optional_str(data.get("access_token"))
         id_token: Final = _optional_str(data.get("id_token"))
         if not access_token or not id_token:
             raise RefreshAccessTokenError(
-                message="Refresh response missing required fields",
+                message=f"Refresh response missing fields: {data}",
                 status_code=400,
             )
 
@@ -456,7 +376,7 @@ class Authenticator:
             "refresh_token": _optional_str(data.get("refresh_token")) or refresh_token,
             "id_token": id_token,
         }
-        account_id: Final = self.read_account_id()
+        account_id: Final = self.get_account_id()
         auth_data: Final = self._build_auth_record(refreshed)
         self._write_auth_file({**auth_data, "account_id": account_id} if account_id else auth_data)
         return refreshed

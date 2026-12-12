@@ -1,7 +1,6 @@
 import re
 from collections.abc import Mapping
 from typing import Final
-from uuid import uuid4
 
 from pydantic import TypeAdapter
 
@@ -10,8 +9,6 @@ from litellm.litellm_core_utils.provider_affinity import add_provider_affinity_h
 from litellm.secret_managers.main import get_secret_str
 from litellm.types.llms.openai import ResponsesAPIResponse
 from litellm.types.utils import ModelResponse
-
-OPENCODE_GO_SESSION_HEADER: Final = "x-opencode-session"
 
 
 def is_opencode_api_base(api_base: str | None) -> bool:
@@ -68,17 +65,11 @@ def go_headers(
             llm_provider="opencode_go",
             model=model,
         )
-    with_affinity: Final = add_provider_affinity_header(
+    return add_provider_affinity_header(
         {"Content-Type": "application/json", **headers, "Authorization": f"Bearer {resolved_key}"},
         params,
-        OPENCODE_GO_SESSION_HEADER,
+        "x-opencode-session",
     )
-    if any(name.lower() == OPENCODE_GO_SESSION_HEADER and value for name, value in with_affinity.items()):
-        return with_affinity
-    blank_free: Final = {
-        name: value for name, value in with_affinity.items() if name.lower() != OPENCODE_GO_SESSION_HEADER
-    }
-    return {**blank_free, OPENCODE_GO_SESSION_HEADER: str(uuid4())}
 
 
 def go_reported_cost(usage: object) -> float | None:

@@ -1,5 +1,5 @@
-from collections.abc import Mapping
-from typing import Any, Final
+from collections.abc import Collection, Mapping
+from typing import Final
 
 from litellm._logging import WarningLogger, verbose_logger
 from litellm.exceptions import AuthenticationError
@@ -12,19 +12,15 @@ from ..common_utils import (
     GetAccessTokenError,
     chatgpt_client_api_base,
     ensure_chatgpt_session_id,
-    finalize_chatgpt_request,
     get_chatgpt_client_credential,
     get_chatgpt_default_headers,
     get_chatgpt_request_credential,
-    merge_chatgpt_headers,
     strip_chatgpt_client_credential_headers,
 )
 from .streaming_utils import ChatGPTToolCallNormalizer
 
 
 class ChatGPTConfig(OpenAIConfig):
-    sign_request = finalize_chatgpt_request
-
     def __init__(
         self,
         api_key: str | None = None,
@@ -82,7 +78,7 @@ class ChatGPTConfig(OpenAIConfig):
         headers: dict[str, str],
         model: str,
         messages: list[AllMessageValues],
-        optional_params: dict,
+        optional_params: dict[str, object],
         litellm_params: dict[str, object],
         api_key: str | None = None,
         api_base: str | None = None,
@@ -116,13 +112,9 @@ class ChatGPTConfig(OpenAIConfig):
         account_id: Final = authenticator.get_account_id(resolved_api_key)
         session_id: Final = ensure_chatgpt_session_id(litellm_params)
         default_headers: Final = get_chatgpt_default_headers(resolved_api_key or "", account_id, session_id)
-        return merge_chatgpt_headers(
-            default_headers,
-            validated_headers,
-            {key: value for key, value in default_headers.items() if key in {"Authorization", "ChatGPT-Account-Id"}},
-        )
+        return {**default_headers, **validated_headers}
 
-    def post_stream_processing(self, stream: Any) -> ChatGPTToolCallNormalizer:
+    def post_stream_processing(self, stream: object) -> ChatGPTToolCallNormalizer:
         return ChatGPTToolCallNormalizer(stream)
 
     def map_openai_params(
@@ -133,9 +125,17 @@ class ChatGPTConfig(OpenAIConfig):
         drop_params: bool,
         *,
         reasoning_drop_logger: WarningLogger = verbose_logger,
+        declared_reasoning_efforts: Collection[str] | None = None,
+        allowed_openai_params: Collection[str] = (),
     ) -> dict[str, object]:
         optional_params = super().map_openai_params(
-            non_default_params, optional_params, model, drop_params, reasoning_drop_logger=reasoning_drop_logger
+            non_default_params,
+            optional_params,
+            model,
+            drop_params,
+            reasoning_drop_logger=reasoning_drop_logger,
+            declared_reasoning_efforts=declared_reasoning_efforts,
+            allowed_openai_params=allowed_openai_params,
         )
         optional_params.setdefault("stream", False)
         return optional_params

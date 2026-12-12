@@ -1,20 +1,15 @@
-from collections.abc import AsyncIterator, Coroutine, Iterator, Mapping, Sequence
-from typing import (  # noqa: TID251  # the _transform_messages override must mirror the legacy base signature
-    TYPE_CHECKING,
-    Any,
-    ClassVar,
-    Final,
-    Literal,
-    cast,
-    overload,
-)
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, ClassVar, Final
 
 import httpx
 from pydantic import TypeAdapter
 
 import litellm
 from litellm.litellm_core_utils.url_utils import ensure_api_route
-from litellm.llms.anthropic.chat.transformation import AnthropicConfig
+from litellm.llms.anthropic.chat.handler import ModelResponseIterator as AnthropicModelResponseIterator
+from litellm.llms.anthropic.chat.transformation import AnthropicConfig, JsonModeRequest, request_extra_body
+from litellm.llms.anthropic.common_utils import AnthropicError
+from litellm.llms.base_llm.base_model_iterator import BaseModelResponseIterator
 from litellm.llms.base_llm.chat.transformation import BaseConfig
 from litellm.llms.gemini.chat.transformation import GoogleAIStudioGeminiConfig
 from litellm.llms.openai_like.chat.transformation import OpenAILikeChatConfig
@@ -28,21 +23,10 @@ from litellm.llms.opencode.common_utils import (
 )
 from litellm.secret_managers.main import get_secret_str
 from litellm.types.llms.openai import AllMessageValues
-from litellm.types.utils import ModelResponse
+from litellm.types.utils import ModelResponse, Usage
 
 if TYPE_CHECKING:
     from litellm.litellm_core_utils.litellm_logging import Logging
-
-
-def _with_text_parts_as_string(message: AllMessageValues) -> AllMessageValues:
-    content: Final = message.get("content")
-    if not isinstance(content, list) or not content:
-        return message
-    if any(not isinstance(part, dict) or part.get("type") != "text" for part in content):
-        return message
-    text: Final = "\n".join(str(part.get("text") or "") for part in content)
-    flattened: Final = {**message, "content": text}  # mutable-ok: wire messages are plain JSON dicts
-    return cast(AllMessageValues, flattened)  # cast-ok: TypedDict spread narrows to dict
 
 
 class _GoReportedCostMixin:
@@ -89,48 +73,20 @@ class OpenCodeGoChatConfig(_GoReportedCostMixin, OpenAILikeChatConfig):
     def custom_llm_provider(self) -> str:
         return "opencode_go"
 
-    def get_supported_openai_params(self, model: str) -> list:  # mutable-ok: inherited contract
-        return [*super().get_supported_openai_params(model), "reasoning_effort"]  # mutable-ok: inherited contract
-
-    @overload
-    def _transform_messages(
-        self,
-        messages: list[AllMessageValues],  # mutable-ok: mirrors the base override signature
-        model: str,
-        is_async: Literal[True],
-    ) -> Coroutine[Any, Any, list[AllMessageValues]]: ...  # mutable-ok: mirrors the base override signature
-
-    @overload
-    def _transform_messages(
-        self,
-        messages: list[AllMessageValues],  # mutable-ok: mirrors the base override signature
-        model: str,
-        is_async: Literal[False] = False,
-    ) -> list[AllMessageValues]: ...  # mutable-ok: mirrors the base override signature
-
-    def _transform_messages(
-        self,
-        messages: list[AllMessageValues],  # mutable-ok: mirrors the base override signature
-        model: str,
-        is_async: bool = False,
-    ) -> (
-        list[AllMessageValues] | Coroutine[Any, Any, list[AllMessageValues]]  # mutable-ok: mirrors the base signature
-    ):
-        # Some OpenCode Go backends silently drop a message whose content is an array of text
-        # parts (seen on deepseek-v4.1-flash, 2026-10-12), so text-only arrays are sent as strings.
-        flattened: Final = [  # mutable-ok: the base transform mutates the wire message list
-            _with_text_parts_as_string(message) for message in messages
-        ]
-        if is_async:
-            return super()._transform_messages(messages=flattened, model=model, is_async=True)
-        return super()._transform_messages(messages=flattened, model=model, is_async=False)
-
     def _get_openai_compatible_provider_info(
         self,
         api_base: str | None,
         api_key: str | None,
     ) -> tuple[str, str | None]:
         return go_api_base(api_base), go_api_key(api_key)
+
+    def get_supported_openai_params(self, model: str) -> list[str]:  # mutable-ok: matches OpenAIGPTConfig's list return
+        supports_reasoning: Final = litellm.supports_reasoning(
+            model=model, custom_llm_provider=self.custom_llm_provider
+        )
+        inherited: Final[list[str]] = super().get_supported_openai_params(model)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # parent returns a bare list  # mutable-ok: same
+        extra: Final = ("reasoning_effort",) if supports_reasoning else ()
+        return [*inherited, *extra]
 
     def validate_environment(
         self,
@@ -162,7 +118,41 @@ class OpenCodeGoChatConfig(_GoReportedCostMixin, OpenAILikeChatConfig):
         return [f"opencode_go/{entry['id']}" for entry in models if isinstance(entry.get("id"), str)]
 
 
+class _GoMessagesResponseIterator(AnthropicModelResponseIterator, BaseModelResponseIterator):
+    http_response: httpx.Response | None = None
+
+    def _handle_usage(self, anthropic_usage_chunk: Mapping[str, object]) -> Usage:
+        usage: Final = super()._handle_usage(anthropic_usage_chunk)
+        reported_usage: Final = {key: value for key, value in self._cumulative_usage.items() if key == "opencode"}
+        return usage.model_copy(update=reported_usage)
+
+    def close(self) -> None:
+        BaseModelResponseIterator.close(self)
+
+    async def aclose(self) -> None:
+        if self.sync_stream:
+            self.close()
+            return
+        await BaseModelResponseIterator.aclose(self)
+
+
 class OpenCodeGoMessagesChatConfig(_GoReportedCostMixin, AnthropicConfig):
+    def get_model_response_iterator_for_request(
+        self,
+        streaming_response: Iterator[str] | AsyncIterator[str] | ModelResponse,
+        sync_stream: bool,
+        json_mode: bool | None,
+        optional_params: Mapping[str, object],
+        logging_obj: "Logging | None" = None,
+    ) -> object:
+        iterator: Final = _GoMessagesResponseIterator(
+            streaming_response=streaming_response,
+            sync_stream=sync_stream,
+            json_mode=json_mode,
+            response_format_schema=JsonModeRequest.model_validate(optional_params).tool_schema() if json_mode else None,
+        )
+        return iter(iterator) if sync_stream else iterator
+
     @property
     def custom_llm_provider(self) -> str:
         return "opencode_go"
@@ -213,6 +203,29 @@ class OpenCodeGoMessagesChatConfig(_GoReportedCostMixin, AnthropicConfig):
             dict(headers),
         )
         return TypeAdapter(dict[str, object]).validate_python(raw)
+
+    def transform_extra_body(
+        self,
+        extra_body: Mapping[str, object],
+        request: Mapping[str, object],
+        model: str,
+        litellm_params: Mapping[str, object],
+    ) -> Mapping[str, object]:
+        fields: Final = request_extra_body(extra_body)
+        if isinstance(fields, AnthropicError):
+            raise fields
+        system_kwarg: Final = (
+            {} if "system" in request else {key: value for key, value in fields.items() if key == "system"}
+        )
+        return {
+            **system_kwarg,
+            **super().transform_extra_body(
+                extra_body={key: value for key, value in fields.items() if key != "system"},
+                request=request,
+                model=model,
+                litellm_params=litellm_params,
+            ),
+        }
 
 
 class OpenCodeGoGeminiChatConfig(_GoReportedCostMixin, GoogleAIStudioGeminiConfig):

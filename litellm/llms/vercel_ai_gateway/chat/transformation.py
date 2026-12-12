@@ -35,12 +35,10 @@ class VercelAIGatewayConfig(OpenAIGPTConfig):
     def custom_llm_provider(self) -> str | None:
         return "vercel_ai_gateway"
 
-    def get_supported_openai_params(self, model: str) -> list:
+    def get_supported_openai_params(self, model: str) -> list[str]:
         base_params: Final = super().get_supported_openai_params(model)
         if "extra_body" not in base_params:
             base_params.append("extra_body")
-        if "reasoning_effort" not in base_params:
-            base_params.append("reasoning_effort")
         return base_params
 
     def _get_openai_compatible_provider_info(
@@ -66,16 +64,12 @@ class VercelAIGatewayConfig(OpenAIGPTConfig):
     ) -> dict:
         mapped_openai_params: Final = super().map_openai_params(non_default_params, optional_params, model, drop_params)
 
-        # Vercel AI Gateway-only parameters — seed from any extra_body the super call already set
-        extra_body: Final = mapped_openai_params.pop("extra_body", {})
+        # Vercel AI Gateway-only parameters
+        extra_body: Final = {}
         provider_options: Final = non_default_params.pop("providerOptions", None)
 
         if provider_options is not None:
             extra_body["providerOptions"] = provider_options
-
-        reasoning_effort: Final = mapped_openai_params.pop("reasoning_effort", None)
-        if reasoning_effort is not None:
-            extra_body["reasoning"] = {"effort": reasoning_effort, "enabled": True}
 
         mapped_openai_params["extra_body"] = extra_body  # openai client supports `extra_body` param
         return mapped_openai_params
@@ -86,7 +80,7 @@ class VercelAIGatewayConfig(OpenAIGPTConfig):
         messages: list[AllMessageValues],
         optional_params: dict,
         litellm_params: dict,
-        headers: dict,
+        headers: dict[str, object],
     ) -> dict:
         """
         Transform the overall request to be sent to the API.
@@ -96,7 +90,9 @@ class VercelAIGatewayConfig(OpenAIGPTConfig):
         """
         return super().transform_request(model, messages, optional_params, litellm_params, headers)
 
-    def get_error_class(self, error_message: str, status_code: int, headers: dict | httpx.Headers) -> BaseLLMException:
+    def get_error_class(
+        self, error_message: str, status_code: int, headers: dict[str, object] | httpx.Headers
+    ) -> BaseLLMException:
         return VercelAIGatewayException(
             message=error_message,
             status_code=status_code,
