@@ -1709,6 +1709,43 @@ async def test_aws_fallback_drops_only_the_proxy_forwarded_headers_its_group_may
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_aws_without_env_bearers_or_endpoints")
+@pytest.mark.parametrize(
+    ("forwarding_scope", "expected_at_fallback"),
+    (
+        pytest.param(["claude-aws"], "cli", id="fallback-group-in-scope"),
+        pytest.param(["other-group"], None, id="fallback-group-out-of-scope"),
+    ),
+)
+async def test_aws_fallback_adds_the_client_headers_held_for_a_group_in_forwarding_scope(
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+    forwarding_scope: list[str],
+    expected_at_fallback: str | None,
+) -> None:
+    from litellm.constants import MODEL_GROUP_CANDIDATE_HEADERS_KEY
+    from litellm.types.router import ModelGroupSettings
+
+    monkeypatch.setattr(
+        litellm, "model_group_settings", ModelGroupSettings(forward_client_headers_to_llm_api=forwarding_scope)
+    )
+    router: Final = _anthropic_to_aws_router("bedrock", [{"claude": ["claude-aws"]}])
+    anthropic: Final = respx_mock.post("https://api.anthropic.com/v1/messages").mock(
+        return_value=_anthropic_overloaded()
+    )
+    aws: Final = respx_mock.post(host=_AWS_FALLBACK_TARGETS["bedrock"][1]).mock(return_value=_aws_answer("bedrock"))
+
+    await router.acompletion(
+        model="claude",
+        messages=[{"role": "user", "content": "hi"}],
+        **{MODEL_GROUP_CANDIDATE_HEADERS_KEY: {"x-app": "cli"}},
+    )
+
+    assert "x-app" not in anthropic.calls[0].request.headers
+    assert aws.calls[0].request.headers.get("x-app") == expected_at_fallback
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_aws_without_env_bearers_or_endpoints")
 async def test_blank_caller_key_still_signs_an_aws_fallback_instead_of_using_the_env_bearer(
     respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
